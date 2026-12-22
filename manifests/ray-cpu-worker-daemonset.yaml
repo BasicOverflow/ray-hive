@@ -1,0 +1,61 @@
+# One Ray CPU worker per non-GPU compute node.
+# Skips control-plane, Longhorn, and nvidia.com/gpu nodes. GPU nodes run
+# ray-gpu-worker instead, which also advertises that node's CPUs.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: ray-cpu-worker
+  namespace: ray-system
+spec:
+  selector:
+    matchLabels:
+      app: ray-cpu-worker
+  template:
+    metadata:
+      labels:
+        app: ray-cpu-worker
+        ray.io/node-group: cpu-workers
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: node-role.kubernetes.io/control-plane
+                operator: DoesNotExist
+              - key: longhorn-node
+                operator: DoesNotExist
+              - key: nvidia.com/gpu
+                operator: DoesNotExist
+      containers:
+      - name: ray-worker
+        image: 10.0.0.52:3000/peter/ray-cpu-hive:2.56.0-0.2.1
+        imagePullPolicy: Always
+        command: ["/bin/bash", "-c"]
+        args:
+        - |
+          set -euo pipefail
+          ulimit -n 65536
+          CPUS=$(nproc)
+          echo "starting CPU worker cpus=${CPUS} node=${NODE_NAME}"
+          exec ray start \
+            --address=raycluster-head-svc.ray-system.svc.cluster.local:6379 \
+            --block \
+            --metrics-export-port=8080 \
+            --num-cpus="${CPUS}" \
+            --labels="ray.io/node-group=cpu-workers" \
+            --disable-usage-stats
+        resources:
+          requests:
+            cpu: "2"
+            memory: "8Gi"
+        env:
+        - name: RAY_DISABLE_IMPORT_WARNING
+          value: "1"
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        ports:
+        - containerPort: 8080
+          name: metrics

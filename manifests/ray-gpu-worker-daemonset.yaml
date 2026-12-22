@@ -1,0 +1,127 @@
+# One Ray GPU worker per nvidia.com/gpu node.
+# CPU count, GPU count, and hive custom resources ({NODE_NAME}_gpuN) are
+# inferred at start from nproc + nvidia-smi. No per-host GPU inventory.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: ray-gpu-worker
+  namespace: ray-system
+spec:
+  selector:
+    matchLabels:
+      app: ray-gpu-worker
+  template:
+    metadata:
+      labels:
+        app: ray-gpu-worker
+        ray.io/node-group: gpu-workers
+    spec:
+      runtimeClassName: nvidia
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: nvidia.com/gpu
+                operator: Exists
+      tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+      volumes:
+      - name: dev
+        hostPath:
+          path: /dev
+          type: Directory
+      - name: nvidia-bin
+        hostPath:
+          path: /usr/bin
+          type: Directory
+      - name: nvidia-lib
+        hostPath:
+          path: /usr/lib/x86_64-linux-gnu
+          type: Directory
+      - name: hf-cache
+        emptyDir: {}
+      containers:
+      - name: ray-worker
+        image: 10.0.0.52:3000/peter/ray-vllm-worker:2.56.0-vllm028-ocr2-0.2.1
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          privileged: true
+        command: ["/bin/bash", "-c"]
+        args:
+        - |
+          set -euo pipefail
+          ulimit -n 65536
+          # Keep the image PATH. Host /usr/bin has gcc, but the host gcc libs
+          # are not mounted; Triton then fails with "cannot execute cc1".
+          export LD_LIBRARY_PATH="/host/usr/lib/x86_64-linux-gnu:/usr/local/nvidia/lib:/usr/local/nvidia/lib64:${LD_LIBRARY_PATH:-}"
+          NODE="${NODE_NAME:?NODE_NAME is required}"
+          CPUS=$(nproc)
+          GPUS=$(/host/usr/bin/nvidia-smi -L | grep -c '^GPU ')
+          if [ "${GPUS}" -lt 1 ]; then
+            echo "no GPUs visible on ${NODE}" >&2
+            exit 1
+          fi
+          RESOURCES="{"
+          for i in $(seq 0 $((GPUS - 1))); do
+            if [ "${i}" -gt 0 ]; then
+              RESOURCES="${RESOURCES}, "
+            fi
+            RESOURCES="${RESOURCES}\"${NODE}_gpu${i}\": 100"
+          done
+          RESOURCES="${RESOURCES}}"
+          echo "starting GPU worker node=${NODE} cpus=${CPUS} gpus=${GPUS} resources=${RESOURCES}"
+          exec ray start \
+            --address=raycluster-head-svc.ray-system.svc.cluster.local:6379 \
+            --block \
+            --metrics-export-port=8080 \
+            --num-cpus="${CPUS}" \
+            --num-gpus="${GPUS}" \
+            --resources="${RESOURCES}" \
+            --labels="ray.io/node-group=gpu-workers" \
+            --disable-usage-stats
+        resources:
+          requests:
+            cpu: "2"
+            memory: "8Gi"
+        volumeMounts:
+        - name: dev
+          mountPath: /dev
+        - name: nvidia-bin
+          mountPath: /host/usr/bin
+          readOnly: true
+        - name: nvidia-lib
+          mountPath: /host/usr/lib/x86_64-linux-gnu
+          readOnly: true
+        - name: hf-cache
+          mountPath: /home/ray/.cache/huggingface
+        env:
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        - name: NVIDIA_VISIBLE_DEVICES
+          value: "all"
+        - name: NVIDIA_DRIVER_CAPABILITIES
+          value: "compute,utility"
+        - name: LD_LIBRARY_PATH
+          value: "/host/usr/lib/x86_64-linux-gnu:/usr/local/nvidia/lib:/usr/local/nvidia/lib64"
+        - name: VLLM_VIDEO_LOADER_BACKEND
+          value: "opencv"
+        - name: RAY_DISABLE_IMPORT_WARNING
+          value: "1"
+        - name: PYTORCH_ALLOC_CONF
+          value: "max_split_size_mb:128,expandable_segments:True"
+        - name: CUDA_DEVICE_MAX_CONNECTIONS
+          value: "1"
+        - name: NCCL_P2P_DISABLE
+          value: "1"
+        - name: NCCL_IB_DISABLE
+          value: "1"
+        - name: HF_HOME
+          value: "/home/ray/.cache/huggingface"
+        ports:
+        - containerPort: 8080
+          name: metrics

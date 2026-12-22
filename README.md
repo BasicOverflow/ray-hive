@@ -561,7 +561,14 @@ kubectl apply -f manifests/ray-gcs-redis.yaml
 kubectl apply -f manifests/ray-dead-node-janitor.yaml
 kubectl apply -f manifests/kuberay-operator.yaml
 kubectl apply -f manifests/raycluster.yaml
+kubectl apply -f manifests/ray-cpu-worker-daemonset.yaml
+kubectl apply -f manifests/ray-gpu-worker-daemonset.yaml
+kubectl apply -f manifests/ray-vram-monitor-daemonset.yaml
 ```
+
+The RayCluster is head-only. CPU and GPU workers are DaemonSets that infer `nproc`, GPU count, and `{NODE_NAME}_gpuN` resources at start, so adding or changing hardware does not require editing per-node worker groups.
+
+KubeRay 1.4.2 can leave old worker Pods running after `workerGroupSpecs` is removed. Delete those leftover `raycluster-*-worker` Pods after the RayCluster is head-only, otherwise they sit beside the new DaemonSets.
 
 **Images**
 
@@ -576,7 +583,7 @@ Gitea PyPI (LAN): `http://10.0.0.52:3000/api/packages/admin/pypi/simple/` — us
 
 - `ray_hive/` — vLLM planner/registry/deploy, jobs, cluster, train, supervisor
 - `deploy/` — LXC/systemd install for the ray-hive supervisor
-- `manifests/` — KubeRay cluster, GCS Redis FT, worker images, VRAM monitor
+- `manifests/` — KubeRay head, worker DaemonSets, GCS Redis FT, worker images, VRAM monitor
 - `examples/` — deploy/inference experiments
 - `tests/` — unit / Ray smoke / live / chaos
 
